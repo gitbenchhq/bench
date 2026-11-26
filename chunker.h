@@ -33,16 +33,16 @@ struct chunk_config {
  * Default chunk sizes: the only place they are defined. repo-settings.c
  * uses them for unset chunk.minSize / chunk.targetSize / chunk.maxSize.
  */
-#define CHUNK_MIN_SIZE_DEFAULT    (2 * 1024 * 1024)    /* 2 MB */
-#define CHUNK_TARGET_SIZE_DEFAULT (16 * 1024 * 1024)   /* 16 MB */
-#define CHUNK_MAX_SIZE_DEFAULT    (64 * 1024 * 1024)   /* 64 MB */
+#define CHUNK_MIN_SIZE_DEFAULT    (2 * 1024 * 1024)    /* 2 MiB */
+#define CHUNK_TARGET_SIZE_DEFAULT (16 * 1024 * 1024)   /* 16 MiB */
+#define CHUNK_MAX_SIZE_DEFAULT    (64 * 1024 * 1024)   /* 64 MiB */
 
 /*
  * Largest chunk.maxSize allowed. Each chunk is held in memory while it is
  * hashed and compressed (twice per worker in the threaded chunker), so
  * this bounds the memory one add can need.
  */
-#define CHUNK_MAX_SIZE_LIMIT      (1024 * 1024 * 1024) /* 1 GB */
+#define CHUNK_MAX_SIZE_LIMIT      (1024 * 1024 * 1024) /* 1 GiB */
 
 /*
  * Chunk boundary result
