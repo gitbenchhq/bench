@@ -82,6 +82,42 @@ static int create_random_file(const char *path, size_t size_mb)
 	return run_command(cmd);
 }
 
+/*
+ * Write size_mb MiB of pseudo-random bytes from a fixed seed at offset_mb
+ * MiB into path (created if missing, never truncated), in one 1 MiB buffer
+ * reused. The same seed always gives the same bytes, so a test built on it
+ * sees the same chunk boundaries on every run (xorshift64*).
+ */
+static int write_seeded(const char *path, size_t offset_mb,
+			size_t size_mb, uint64_t seed)
+{
+	static unsigned char buf[1 << 20];
+	uint64_t x = seed ? seed : 1;
+	FILE *fp = fopen(path, "r+b");
+	if (!fp)
+		fp = fopen(path, "w+b");
+	if (!fp || fseeko(fp, (off_t)offset_mb << 20, SEEK_SET) != 0)
+		goto fail;
+	for (size_t mb = 0; mb < size_mb; mb++) {
+		for (size_t i = 0; i < sizeof(buf); i += 8) {
+			uint64_t v;
+			x ^= x >> 12;
+			x ^= x << 25;
+			x ^= x >> 27;
+			v = x * UINT64_C(0x2545F4914F6CDD1D);
+			for (int k = 0; k < 8; k++)
+				buf[i + k] = (unsigned char)(v >> (8 * k));
+		}
+		if (fwrite(buf, 1, sizeof(buf), fp) != sizeof(buf))
+			goto fail;
+	}
+	return fclose(fp) == 0 ? 0 : -1;
+fail:
+	if (fp)
+		fclose(fp);
+	return -1;
+}
+
 /* Helper to create a text file with LF line endings */
 static int create_text_file_lf(const char *path, size_t lines)
 {
@@ -198,9 +234,18 @@ static int test_chunk_reuse(void)
 
 	TEST_START("Chunk Reuse and Efficient Storage");
 
-	/* Create test file */
-	printf("Creating 100MB random file...\n");
-	if (create_random_file("test-reuse.bin", 100) != 0)
+	/*
+	 * Seeded data, not /dev/urandom: how much a 10 MiB overwrite rewrites
+	 * depends on where the content-defined cut points fall around it (the
+	 * chunks it touches are rewritten whole, up to the maximum chunk size on
+	 * either side), so with fresh random data every run the increase varied
+	 * from about 10 to 100 MiB, and about 1 run in 100 crossed the limit
+	 * below while chunk reuse worked. The same bytes every run give the same
+	 * boundaries, so the result is exact.
+	 */
+	printf("Creating 100MB seeded file...\n");
+	unlink("test-reuse.bin");
+	if (write_seeded("test-reuse.bin", 0, 100, UINT64_C(0x62656e636801)) != 0)
 		TEST_FAIL("Failed to create test file");
 
 	/* Initialize repo */
@@ -219,7 +264,8 @@ static int test_chunk_reuse(void)
 
 	/* Modify 10MB in the middle */
 	printf("Modifying 10MB in middle of file...\n");
-	run_command("dd if=/dev/urandom of=test-reuse.bin bs=1M count=10 seek=45 conv=notrunc 2>/dev/null");
+	if (write_seeded("test-reuse.bin", 45, 10, UINT64_C(0x62656e636802)) != 0)
+		TEST_FAIL("Failed to modify the test file");
 
 	/* Version 2 */
 	printf("Committing version 2...\n");
