@@ -277,6 +277,19 @@ static int receive_pack_config(const char *var, const char *value,
 	return git_default_config(var, value, ctx, cb);
 }
 
+/*
+ * Every capability show_ref() may advertise: transfer.advertiseCapability
+ * may not reuse their names. Keep in step with show_ref().
+ */
+static const char *const builtin_capabilities[] = {
+	"report-status", "report-status-v2", "delete-refs", "side-band-64k",
+	"quiet", "atomic", "ofs-delta", "push-cert", "push-options",
+	"session-id", "object-format", "agent", NULL
+};
+
+/* transfer.advertiseCapability, checked; NULL when unset. */
+static const struct string_list *extra_capabilities;
+
 static void show_ref(const char *path, const struct object_id *oid)
 {
 	if (sent_capabilities) {
@@ -298,6 +311,9 @@ static void show_ref(const char *path, const struct object_id *oid)
 			strbuf_addf(&cap, " session-id=%s", trace2_session_id());
 		strbuf_addf(&cap, " object-format=%s", the_hash_algo->name);
 		strbuf_addf(&cap, " agent=%s", git_user_agent_sanitized());
+		if (extra_capabilities)
+			for (size_t i = 0; i < extra_capabilities->nr; i++)
+				strbuf_addf(&cap, " %s", extra_capabilities->items[i].string);
 		packet_write_fmt(1, "%s %s%c%s\n",
 			     oid_to_hex(oid), path, 0, cap.buf);
 		strbuf_release(&cap);
@@ -2614,6 +2630,8 @@ int cmd_receive_pack(int argc,
 		die("'%s' does not appear to be a git repository", service_dir);
 
 	git_config(receive_pack_config, NULL);
+	extra_capabilities = server_extra_capabilities(the_repository,
+						       builtin_capabilities);
 	if (cert_nonce_seed)
 		push_cert_nonce = prepare_push_cert_nonce(service_dir, time(NULL));
 

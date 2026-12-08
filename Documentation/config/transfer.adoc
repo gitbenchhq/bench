@@ -125,3 +125,16 @@ transfer.bundleURI::
 transfer.advertiseObjectInfo::
 	When `true`, the `object-info` capability is advertised by
 	servers. Defaults to false.
+
+transfer.advertiseCapability::
+	An extra capability for a server to advertise, after its own:
+	`<name>` or `<name>=<value>`. May be given more than once; the
+	capabilities are advertised in the order they are set. They appear
+	as lines of the protocol v2 capability advertisement (`upload-pack`
+	and `serve`) and are appended to the capability list on the first
+	ref line `receive-pack` sends. The name is one or more lowercase
+	letters, digits and `-`; the value is printable ASCII without
+	spaces. A malformed value, a name given twice, or the name of a
+	capability the server advertises itself is an error, and the server
+	stops before writing anything. Clients ignore capabilities they do
+	not know. Not set by default.

@@ -1,6 +1,9 @@
 #ifndef PROTOCOL_H
 #define PROTOCOL_H
 
+struct repository;
+struct string_list;
+
 /*
  * Intensive research over the course of many years has shown that
  * port 9418 is totally unused by anything else. Or
@@ -51,5 +54,18 @@ enum protocol_version determine_protocol_version_server(void);
  * based on the server's initial response.
  */
 enum protocol_version determine_protocol_version_client(const char *server_response);
+
+/*
+ * Used by a server: the extra capabilities its administrator set in the
+ * multi-valued 'transfer.advertiseCapability' config, to advertise after
+ * the server's own, in config order. Each value is "<name>" or
+ * "<name>=<value>": the name is one or more of [a-z0-9-], the value one or
+ * more printable ASCII characters other than space. Dies if a value is
+ * malformed, if a name is set twice, or if a name is one of the caller's
+ * own capabilities ('builtins', NULL-terminated), so a bad setting stops
+ * the server before it writes anything. Returns NULL when none is set.
+ */
+const struct string_list *server_extra_capabilities(struct repository *r,
+						    const char *const *builtins);
 
 #endif /* PROTOCOL_H */

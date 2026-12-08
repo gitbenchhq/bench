@@ -11,6 +11,8 @@
 #include "bundle-uri.h"
 #include "trace2.h"
 #include "promisor-remote.h"
+#include "protocol.h"
+#include "string-list.h"
 
 static int advertise_sid = -1;
 static int advertise_object_info = -1;
@@ -187,6 +189,13 @@ void protocol_v2_advertise_capabilities(struct repository *r)
 {
 	struct strbuf capability = STRBUF_INIT;
 	struct strbuf value = STRBUF_INIT;
+	const char *builtins[ARRAY_SIZE(capabilities) + 1];
+	const struct string_list *extra;
+
+	for (size_t i = 0; i < ARRAY_SIZE(capabilities); i++)
+		builtins[i] = capabilities[i].name;
+	builtins[ARRAY_SIZE(capabilities)] = NULL;
+	extra = server_extra_capabilities(r, builtins);
 
 	/* serve by default supports v2 */
 	packet_write_fmt(1, "version 2\n");
@@ -209,6 +218,10 @@ void protocol_v2_advertise_capabilities(struct repository *r)
 		strbuf_reset(&capability);
 		strbuf_reset(&value);
 	}
+
+	if (extra)
+		for (size_t i = 0; i < extra->nr; i++)
+			packet_write_fmt(1, "%s\n", extra->items[i].string);
 
 	packet_flush(1);
 	strbuf_release(&capability);

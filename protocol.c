@@ -3,7 +3,9 @@
 #include "git-compat-util.h"
 #include "config.h"
 #include "environment.h"
+#include "gettext.h"
 #include "protocol.h"
+#include "string-list.h"
 #include "trace2.h"
 
 static enum protocol_version parse_protocol_version(const char *value)
@@ -96,4 +98,52 @@ enum protocol_version determine_protocol_version_client(const char *server_respo
 	}
 
 	return version;
+}
+
+static size_t extra_capability_name_len(const char *cap)
+{
+	const char *p = cap;
+
+	while (('a' <= *p && *p <= 'z') || ('0' <= *p && *p <= '9') || *p == '-')
+		p++;
+	if (p == cap || (*p && *p != '='))
+		die(_("transfer.advertiseCapability: invalid capability '%s'"), cap);
+	if (*p == '=') {
+		const unsigned char *v = (const unsigned char *)p + 1;
+
+		if (!*v)
+			die(_("transfer.advertiseCapability: invalid capability '%s'"), cap);
+		for (; *v; v++)
+			if (*v <= ' ' || *v > '~')
+				die(_("transfer.advertiseCapability: invalid capability '%s'"), cap);
+	}
+	return p - cap;
+}
+
+const struct string_list *server_extra_capabilities(struct repository *r,
+						    const char *const *builtins)
+{
+	const struct string_list *list;
+	int ret = repo_config_get_string_multi(r, "transfer.advertisecapability", &list);
+
+	if (ret < 0)
+		die(_("transfer.advertiseCapability: invalid value"));
+	if (ret)
+		return NULL;
+	for (size_t i = 0; i < list->nr; i++) {
+		const char *cap = list->items[i].string;
+		size_t len = extra_capability_name_len(cap);
+
+		for (const char *const *b = builtins; *b; b++)
+			if (strlen(*b) == len && !strncmp(*b, cap, len))
+				die(_("transfer.advertiseCapability: '%.*s' is a built-in capability"),
+				    (int)len, cap);
+		for (size_t j = 0; j < i; j++)
+			if (!strncmp(list->items[j].string, cap, len) &&
+			    (list->items[j].string[len] == '\0' ||
+			     list->items[j].string[len] == '='))
+				die(_("transfer.advertiseCapability: '%.*s' is set twice"),
+				    (int)len, cap);
+	}
+	return list;
 }

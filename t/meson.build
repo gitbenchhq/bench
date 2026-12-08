@@ -1103,6 +1103,7 @@ integration_tests = [
   't9954-bench-diff-stat-dirty.sh',
   't9955-bench-fsck-special-files.sh',
   't9956-bench-fetch-full.sh',
+  't9957-advertise-capability.sh',
 ]
 
 benchmarks = [
