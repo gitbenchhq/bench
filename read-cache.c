@@ -1048,7 +1048,7 @@ static enum verify_path_result verify_path_internal(const char *path,
 inside:
 			if (protect_hfs) {
 
-				if (is_hfs_dotgit(path))
+				if (is_hfs_dotgit(path) || is_hfs_dotbench(path))
 					return PATH_INVALID;
 				if (S_ISLNK(mode)) {
 					if (is_hfs_dotbenchmodules(path))
@@ -1060,7 +1060,7 @@ inside:
 				if (c == '\\')
 					return PATH_INVALID;
 #endif
-				if (is_ntfs_dotgit(path))
+				if (is_ntfs_dotgit(path) || is_ntfs_dotbench(path))
 					return PATH_INVALID;
 				if (S_ISLNK(mode)) {
 					if (is_ntfs_dotbenchmodules(path))
@@ -1080,7 +1080,7 @@ inside:
 				return S_ISDIR(mode) ? PATH_DIR_WITH_SEP :
 						       PATH_INVALID;
 		} else if (c == '\\' && protect_ntfs) {
-			if (is_ntfs_dotgit(path))
+			if (is_ntfs_dotgit(path) || is_ntfs_dotbench(path))
 				return PATH_INVALID;
 			if (S_ISLNK(mode)) {
 				if (is_ntfs_dotbenchmodules(path))

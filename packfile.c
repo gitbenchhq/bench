@@ -1138,9 +1138,9 @@ unsigned long unpack_object_header_buffer(const unsigned char *buf,
 	return used;
 }
 
-unsigned long get_size_from_delta(struct packed_git *p,
-				  struct pack_window **w_curs,
-				  off_t curpos)
+int get_delta_sizes(struct packed_git *p, struct pack_window **w_curs,
+		    off_t curpos, unsigned long *base_size,
+		    unsigned long *result_size)
 {
 	const unsigned char *data;
 	unsigned char delta_head[20], *in;
@@ -1176,21 +1176,25 @@ unsigned long get_size_from_delta(struct packed_git *p,
 	} while ((st == Z_OK || st == Z_BUF_ERROR) &&
 		 stream.total_out < sizeof(delta_head));
 	git_inflate_end(&stream);
-	if ((st != Z_STREAM_END) && stream.total_out != sizeof(delta_head)) {
-		error("delta data unpack-initial failed");
-		return 0;
-	}
+	if ((st != Z_STREAM_END) && stream.total_out != sizeof(delta_head))
+		return error("delta data unpack-initial failed");
 
-	/* Examine the initial part of the delta to figure out
-	 * the result size.
-	 */
+	/* Examine the initial part of the delta for the two sizes. */
 	data = delta_head;
+	*base_size = get_delta_hdr_size(&data, delta_head+sizeof(delta_head));
+	*result_size = get_delta_hdr_size(&data, delta_head+sizeof(delta_head));
+	return 0;
+}
 
-	/* ignore base size */
-	get_delta_hdr_size(&data, delta_head+sizeof(delta_head));
+unsigned long get_size_from_delta(struct packed_git *p,
+				  struct pack_window **w_curs,
+				  off_t curpos)
+{
+	unsigned long base_size, result_size;
 
-	/* Read the result size */
-	return get_delta_hdr_size(&data, delta_head+sizeof(delta_head));
+	if (get_delta_sizes(p, w_curs, curpos, &base_size, &result_size))
+		return 0;
+	return result_size;
 }
 
 int unpack_object_header(struct packed_git *p,

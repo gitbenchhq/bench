@@ -71,6 +71,35 @@ static int advertise_push_options;
 static int advertise_sid;
 static int unpack_limit = 100;
 static off_t max_input_size;
+
+/*
+ * Receive limits of a bench repository: each object's size by type, the
+ * largest delta, and the bytes a pack may inflate to (passed to
+ * index-pack, which parses and checks them). Kept as strings and read
+ * only with bench's extensions, so another repository's config is not
+ * even parsed.
+ */
+static struct receive_limit {
+	const char *var;	/* lower-case config name */
+	const char *arg;	/* index-pack option */
+	char *value;
+} receive_limits[] = {
+	{ "receive.maxblobsize", "--max-object-size=blob:" },
+	{ "receive.maxtreesize", "--max-object-size=tree:" },
+	{ "receive.maxcommitsize", "--max-object-size=commit:" },
+	{ "receive.maxmanifestsize", "--max-object-size=manifest:" },
+	{ "receive.maxinflatedsize", "--max-inflated-size=" },
+	{ "receive.maxdeltasize", "--max-delta-size=" },
+};
+/*
+ * receive.maxCommands: the number of command, shallow and push
+ * certificate lines in one push, checked here (read_head_info()), as a
+ * string like the table's.
+ */
+static char *max_commands_value;
+
+/* the longest command line taken with receive.maxCommands set */
+#define MAX_COMMAND_LINE 8192
 static int report_status;
 static int report_status_v2;
 static int use_sideband;
@@ -259,6 +288,19 @@ static int receive_pack_config(const char *var, const char *value,
 
 	if (strcmp(var, "receive.maxinputsize") == 0) {
 		max_input_size = git_config_int64(var, value, ctx->kvi);
+		return 0;
+	}
+
+	/* kept as given, even valueless: checked only in a bench repository */
+	for (size_t i = 0; i < ARRAY_SIZE(receive_limits); i++)
+		if (!strcmp(var, receive_limits[i].var)) {
+			free(receive_limits[i].value);
+			receive_limits[i].value = xstrdup(value ? value : "");
+			return 0;
+		}
+	if (!strcmp(var, "receive.maxcommands")) {
+		free(max_commands_value);
+		max_commands_value = xstrdup(value ? value : "");
 		return 0;
 	}
 
@@ -2182,11 +2224,28 @@ static struct command *read_head_info(struct packet_reader *reader,
 {
 	struct command *commands = NULL;
 	struct command **p = &commands;
+	int bench = repo_has_bench_extensions(the_repository);
+	unsigned long max_commands = 0, lines = 0;
+
+	if (bench && max_commands_value &&
+	    !git_parse_ulong(max_commands_value, &max_commands))
+		die("bad receive.maxcommands: '%s'", max_commands_value);
 	for (;;) {
 		int linelen;
 
 		if (packet_reader_read(reader) != PACKET_READ_NORMAL)
 			break;
+
+		if (bench && max_commands && ++lines > max_commands)
+			die("protocol error: more than %lu commands", max_commands);
+		/*
+		 * With a command limit, each line is limited too, so the
+		 * lines read before any pack stay bounded in bytes.
+		 */
+		if (bench && max_commands &&
+		    reader->pktlen > MAX_COMMAND_LINE)
+			die("protocol error: command line longer than %d bytes",
+			    MAX_COMMAND_LINE);
 
 		if (reader->pktlen > 8 && starts_with(reader->line, "shallow ")) {
 			struct object_id oid;
@@ -2235,6 +2294,14 @@ static struct command *read_head_info(struct packet_reader *reader,
 		if (!strcmp(reader->line, "push-cert")) {
 			int true_flush = 0;
 			int saved_options = reader->options;
+
+			/*
+			 * A bench repository takes a certificate only when it
+			 * offered one (receive.certNonceSeed): otherwise it
+			 * would be read without bound and stored unasked.
+			 */
+			if (bench && !push_cert_nonce)
+				die("protocol error: push certificate not advertised");
 			reader->options &= ~PACKET_READ_CHOMP_NEWLINE;
 
 			for (;;) {
@@ -2246,6 +2313,14 @@ static struct command *read_head_info(struct packet_reader *reader,
 				if (reader->status != PACKET_READ_NORMAL) {
 					die("protocol error: got an unexpected packet");
 				}
+				/* a certificate's lines count as command lines */
+				if (bench && max_commands && ++lines > max_commands)
+					die("protocol error: more than %lu commands",
+					    max_commands);
+				if (bench && max_commands &&
+				    reader->pktlen > MAX_COMMAND_LINE)
+					die("protocol error: command line longer than %d bytes",
+					    MAX_COMMAND_LINE);
 				if (!strcmp(reader->line, "push-cert-end\n"))
 					break; /* end of cert */
 				strbuf_addstr(&push_cert, reader->line);
@@ -2303,6 +2378,24 @@ static void push_header_arg(struct strvec *args, struct pack_header *hdr)
 {
 	strvec_pushf(args, "--pack_header=%"PRIu32",%"PRIu32,
 		     ntohl(hdr->hdr_version), ntohl(hdr->hdr_entries));
+}
+
+/* The receive limits of a bench repository, as index-pack options. */
+static void push_receive_limits(struct strvec *args)
+{
+	if (!repo_has_bench_extensions(the_repository))
+		return;
+	for (size_t i = 0; i < ARRAY_SIZE(receive_limits); i++) {
+		unsigned long n;
+
+		if (!receive_limits[i].value)
+			continue;
+		if (!git_parse_ulong(receive_limits[i].value, &n))
+			die("bad %s: '%s'", receive_limits[i].var,
+			    receive_limits[i].value);
+		strvec_pushf(args, "%s%s", receive_limits[i].arg,
+			     receive_limits[i].value);
+	}
 }
 
 static const char *unpack(int err_fd, struct shallow_info *si)
@@ -2388,6 +2481,7 @@ static const char *unpack(int err_fd, struct shallow_info *si)
 		if (max_input_size)
 			strvec_pushf(&child.args, "--max-input-size=%"PRIuMAX,
 				     (uintmax_t)max_input_size);
+		push_receive_limits(&child.args);
 		child.out = -1;
 		child.err = err_fd;
 		child.git_cmd = 1;

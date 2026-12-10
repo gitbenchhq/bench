@@ -2,6 +2,7 @@
 #define DISABLE_SIGN_COMPARE_WARNINGS
 
 #include "builtin.h"
+#include "manifest.h"
 #include "environment.h"
 #include "gettext.h"
 #include "hex.h"
@@ -2195,6 +2196,29 @@ static void prefetch_to_pack(uint32_t object_index_start) {
 	oid_array_clear(&to_fetch);
 }
 
+/*
+ * In a bench repository, an on-disk delta whose base or result is larger
+ * than BENCH_DELTA_MAX_SIZE is not reused; the object is sent whole.
+ * Both sizes come from the delta's own header: the entry's size here is
+ * the delta's, and a thin base has no entry at all. -1 if the header
+ * cannot be read (reported once, by get_delta_sizes()).
+ */
+static int bench_delta_too_large(struct packed_git *p,
+				 struct pack_window **w_curs,
+				 struct object_entry *entry)
+{
+	unsigned long base_size, result_size;
+
+	if (!repo_has_bench_extensions(the_repository))
+		return 0;
+	if (get_delta_sizes(p, w_curs,
+			    entry->in_pack_offset + entry->in_pack_header_size,
+			    &base_size, &result_size))
+		return -1;
+	return base_size > bench_delta_max_size() ||
+	       result_size > bench_delta_max_size();
+}
+
 static void check_object(struct object_entry *entry, uint32_t object_index)
 {
 	unsigned long canonical_size;
@@ -2289,6 +2313,15 @@ static void check_object(struct object_entry *entry, uint32_t object_index)
 			}
 			entry->in_pack_header_size = used + used_0;
 			break;
+		}
+
+		if (have_base) {
+			int too_large = bench_delta_too_large(p, &w_curs, entry);
+
+			if (too_large < 0)
+				goto give_up;
+			if (too_large)
+				have_base = 0; /* sent whole: see BENCH_DELTA_MAX_SIZE */
 		}
 
 		if (have_base &&
@@ -2555,6 +2588,7 @@ static void get_object_details(void)
 {
 	uint32_t i;
 	struct object_entry **sorted_by_offset;
+	int bench_mode = repo_has_bench_extensions(the_repository);
 
 	if (progress)
 		progress_state = start_progress(the_repository,
@@ -2582,6 +2616,11 @@ static void get_object_details(void)
 				if (b && (b->object.flags & CHUNK_NO_DELTA))
 					entry->no_try_delta = 1;
 			}
+
+			if (bench_mode &&
+			    oe_size_greater_than(&to_pack, entry,
+						 bench_delta_max_size()))
+				entry->no_try_delta = 1;
 
 			/* Git's standard check: skip delta for objects larger than threshold */
 			if (oe_size_greater_than(&to_pack, entry,
@@ -4490,6 +4529,8 @@ static void loosen_unused_packed_objects(void)
 static int pack_options_allow_reuse(void)
 {
 	return allow_pack_reuse != NO_PACK_REUSE &&
+	       /* it copies deltas without BENCH_DELTA_MAX_SIZE's check */
+	       !repo_has_bench_extensions(the_repository) &&
 	       pack_to_stdout &&
 	       !ignore_packed_keep_on_disk &&
 	       !ignore_packed_keep_in_core &&

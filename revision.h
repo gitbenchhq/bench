@@ -238,6 +238,12 @@ struct rev_info {
 			 */
 			do_not_die_on_missing_objects:1,
 
+			/*
+			 * Leave out the chunks of multi-chunk manifests,
+			 * on both sides of the walk.
+			 */
+			exclude_external_chunks:1,
+
 			/* for internal use only */
 			exclude_promisor_objects:1;
 
@@ -495,8 +501,9 @@ void put_revision_mark(const struct rev_info *revs,
 		       const struct commit *commit);
 
 void mark_parents_uninteresting(struct rev_info *revs, struct commit *commit);
-void mark_tree_uninteresting(struct repository *r, struct tree *tree);
-void mark_trees_uninteresting_sparse(struct repository *r, struct oidset *trees);
+/* Both honour revs->exclude_external_chunks. */
+void mark_tree_uninteresting(struct rev_info *revs, struct tree *tree);
+void mark_trees_uninteresting_sparse(struct rev_info *revs, struct oidset *trees);
 
 /**
  * Helpers to check if a reference should be excluded.

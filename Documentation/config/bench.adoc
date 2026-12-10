@@ -1,0 +1,14 @@
+bench.externalChunks::
+	If true, the chunks of a manifest with more than one chunk may be
+	stored outside this repository. The connectivity check of
+	linkgit:git-receive-pack[1], `index-pack --strict` and
+	linkgit:git-fsck[1] then do not require them; the chunks of a
+	single-chunk manifest, and every other object, are still required.
+	A `.benchattributes` or `.benchmodules` stored in more than one
+	chunk is the exception: its content must be checked, so its chunks
+	must be present (fsck reports `gitattributesChunksMissing` or
+	`benchmodulesChunksMissing` otherwise), and linkgit:git-fsck[1]
+	walks them, so they are reachable rather than dangling. Use it with
+	`receive.fsckObjects`, which refuses a malformed manifest; a
+	manifest that cannot be parsed is walked without its chunks. Read
+	only in a repository with bench's extensions. Defaults to false.

@@ -114,8 +114,8 @@ static void process_manifest(struct traversal_context *ctx,
 	struct object *obj = &manifest->object;
 	size_t pathlen;
 	enum list_objects_filter_result r;
-	uint64_t total_size = 0;
 	struct oid_array chunk_oids = OID_ARRAY_INIT;
+	int external = 0;
 	size_t i;
 
 	/* Similar to blob processing, check if we should process manifests */
@@ -142,8 +142,21 @@ static void process_manifest(struct traversal_context *ctx,
 	 * chunks, so the caller can report it or fetch it, as for a missing
 	 * blob. Skipping it would hide that it and its chunks are missing.
 	 */
-	if (get_manifest_chunk_oids(ctx->revs->repo, &obj->oid, &total_size, &chunk_oids) < 0)
+	/*
+	 * --exclude-external-chunks: a multi-chunk manifest's chunks may be
+	 * stored elsewhere, so they are neither loaded nor walked. The
+	 * manifest itself is still shown (and must exist).
+	 */
+	switch (get_manifest_walk_chunks(ctx->revs->repo, &obj->oid,
+					 ctx->revs->exclude_external_chunks,
+					 &chunk_oids)) {
+	case 1:
+		external = 1;
+		break;
+	case -1:
 		oid_array_clear(&chunk_oids);
+		break;
+	}
 
 	pathlen = path->len;
 	strbuf_addstr(path, name);
@@ -170,7 +183,7 @@ static void process_manifest(struct traversal_context *ctx,
 	 * it's not included. Similarly, if a manifest is filtered out,
 	 * its chunks shouldn't be included either.
 	 */
-	if (r & LOFR_DO_SHOW) {
+	if ((r & LOFR_DO_SHOW) && !external) {
 		/*
 		 * Bench optimization: Skip delta compression for chunks from
 		 * multi-chunk manifests. These are large binary chunks where:
@@ -178,7 +191,7 @@ static void process_manifest(struct traversal_context *ctx,
 		 * 2. Chunk deduplication already handles reuse
 		 * Single-chunk manifests (small text files) still get delta compression.
 		 */
-		int skip_delta = (chunk_oids.nr > 1);
+		int skip_delta = manifest_is_multi_chunk(chunk_oids.nr);
 
 		for (i = 0; i < chunk_oids.nr; i++) {
 			process_chunk(ctx, &chunk_oids.oid[i], name, skip_delta);
@@ -394,8 +407,8 @@ static void mark_edge_parents_uninteresting(struct commit *commit,
 		struct commit *parent = parents->item;
 		if (!(parent->object.flags & UNINTERESTING))
 			continue;
-		mark_tree_uninteresting(revs->repo,
-					repo_get_commit_tree(the_repository, parent));
+		mark_tree_uninteresting(revs,
+					     repo_get_commit_tree(the_repository, parent));
 		if (revs->edge_hint && !(parent->object.flags & SHOWN)) {
 			parent->object.flags |= SHOWN;
 			show_edge(parent);
@@ -453,14 +466,14 @@ void mark_edges_uninteresting(struct rev_info *revs,
 			add_edge_parents(commit, revs, show_edge, &set);
 		}
 
-		mark_trees_uninteresting_sparse(revs->repo, &set);
+		mark_trees_uninteresting_sparse(revs, &set);
 		oidset_clear(&set);
 	} else {
 		for (list = revs->commits; list; list = list->next) {
 			struct commit *commit = list->item;
 			if (commit->object.flags & UNINTERESTING) {
-				mark_tree_uninteresting(revs->repo,
-							repo_get_commit_tree(the_repository, commit));
+				mark_tree_uninteresting(revs,
+							     repo_get_commit_tree(the_repository, commit));
 				if (revs->edge_hint_aggressive && !(commit->object.flags & SHOWN)) {
 					commit->object.flags |= SHOWN;
 					show_edge(commit);
@@ -477,8 +490,8 @@ void mark_edges_uninteresting(struct rev_info *revs,
 			struct commit *commit = (struct commit *)obj;
 			if (obj->type != OBJ_COMMIT || !(obj->flags & UNINTERESTING))
 				continue;
-			mark_tree_uninteresting(revs->repo,
-						repo_get_commit_tree(the_repository, commit));
+			mark_tree_uninteresting(revs,
+						     repo_get_commit_tree(the_repository, commit));
 			if (!(obj->flags & SHOWN)) {
 				obj->flags |= SHOWN;
 				show_edge(commit);

@@ -10,6 +10,8 @@
 #include "transport.h"
 #include "packfile.h"
 #include "promisor-remote.h"
+#include "repository.h"
+#include "repo-settings.h"
 
 /*
  * If we feed all the commits we want to verify to this command
@@ -104,6 +106,9 @@ no_promisor_pack_found:
 	strvec_push(&rev_list.args, "--stdin");
 	if (repo_has_promisor_remote(the_repository))
 		strvec_push(&rev_list.args, "--exclude-promisor-objects");
+	/* bench.externalChunks: multi-chunk chunks may be stored elsewhere */
+	if (repo_settings_get_external_chunks(the_repository))
+		strvec_push(&rev_list.args, "--exclude-external-chunks");
 	if (!opt->is_deepening_fetch) {
 		strvec_push(&rev_list.args, "--not");
 		if (opt->exclude_hidden_refs_section)

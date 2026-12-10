@@ -773,6 +773,12 @@ int is_hfs_dotgit(const char *path)
 	return is_hfs_dot_str(path, "git");
 }
 
+/* bench's own repository directory, as .git for git */
+int is_hfs_dotbench(const char *path)
+{
+	return is_hfs_dot_str(path, "bench");
+}
+
 int is_hfs_dotbenchmodules(const char *path)
 {
 	return is_hfs_dot_str(path, "benchmodules");

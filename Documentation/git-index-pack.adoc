@@ -122,6 +122,22 @@ information on the possible values of `<msg-id>` and `<severity>`.
 --max-input-size=<size>::
 	Die, if the pack is larger than <size>.
 
+--max-object-size=<type>:<size>::
+	Die if an object of <type> (`blob`, `tree`, `commit`, which also
+	covers `tag`, or `manifest`) is larger than <size>, read from its
+	entry or its delta's header before it is inflated. May be given
+	once per type. With every type limited, a delta's own data is
+	limited too, to about twice the largest limit.
+
+--max-delta-size=<size>::
+	Die if a delta's base or result is larger than <size>, read from
+	the delta's header or the base's entry before either is read whole.
+	A delta's own data is then limited to about twice <size>.
+
+--max-inflated-size=<size>::
+	Die if the pack's objects inflate to more than <size> bytes in
+	total, deltas resolved.
+
 --object-format=<hash-algorithm>::
 	Specify the given object format (hash algorithm) for the pack.  The valid
 	values are 'sha1' and (if enabled) 'sha256'.  The default is the algorithm for

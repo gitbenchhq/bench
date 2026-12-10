@@ -61,6 +61,7 @@ enum fsck_msg_type {
 	FUNC(UNKNOWN_TYPE, ERROR) \
 	FUNC(ZERO_PADDED_DATE, ERROR) \
 	FUNC(BENCHMODULES_MISSING, ERROR) \
+	FUNC(BENCHMODULES_CHUNKS_MISSING, ERROR) \
 	FUNC(BENCHMODULES_BLOB, ERROR) \
 	FUNC(BENCHMODULES_LARGE, ERROR) \
 	FUNC(BENCHMODULES_NAME, ERROR) \
@@ -69,6 +70,7 @@ enum fsck_msg_type {
 	FUNC(BENCHMODULES_PATH, ERROR) \
 	FUNC(BENCHMODULES_UPDATE, ERROR) \
 	FUNC(GITATTRIBUTES_MISSING, ERROR) \
+	FUNC(GITATTRIBUTES_CHUNKS_MISSING, ERROR) \
 	FUNC(GITATTRIBUTES_LARGE, ERROR) \
 	FUNC(GITATTRIBUTES_LINE_LENGTH, ERROR) \
 	FUNC(GITATTRIBUTES_BLOB, ERROR) \
@@ -186,6 +188,14 @@ struct fsck_options {
 	struct oidset benchmodules_done;
 	struct oidset gitattributes_found;
 	struct oidset gitattributes_done;
+	/*
+	 * With bench.externalChunks, fsck_walk() skips the chunks of a
+	 * multi-chunk manifest; set this to walk them for a .benchattributes
+	 * or .benchmodules too, which must be present (fsck's reachability
+	 * walk sets it, so those chunks are reachable, not dangling).
+	 */
+	unsigned walk_special_chunks;
+	struct oidset special_chunks_walked;
 	kh_oid_map_t *object_names;
 };
 

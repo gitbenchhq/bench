@@ -2,6 +2,7 @@
 #define DISABLE_SIGN_COMPARE_WARNINGS
 
 #include "builtin.h"
+#include "manifest.h"
 #include "config.h"
 #include "delta.h"
 #include "environment.h"
@@ -150,6 +151,17 @@ static unsigned char input_buffer[4096];
 static unsigned int input_offset, input_len;
 static off_t consumed_bytes;
 static off_t max_input_size;
+
+/*
+ * Optional limits on what one pack may make us allocate: each object's
+ * size by type (read from the entry or the delta header before anything
+ * is allocated; 0 = no limit) and the total of inflated bytes.
+ */
+static unsigned long max_object_size[OBJ_MANIFEST + 1];
+static unsigned long max_delta_data_size; /* see set_delta_data_bound() */
+static unsigned long max_delta_size; /* largest base or result of a delta */
+static uintmax_t max_inflated_size;
+static uintmax_t inflated_size;
 static unsigned deepest_delta;
 static struct git_hash_ctx input_ctx;
 static uint32_t input_crc32;
@@ -518,6 +530,38 @@ static void *unpack_entry_data(off_t offset, unsigned long size,
 	return buf == fixed_buf ? NULL : buf;
 }
 
+static void check_object_size(off_t offset, enum object_type type,
+				unsigned long size)
+{
+	uintmax_t total;
+
+	if (type >= OBJ_COMMIT && type <= OBJ_MANIFEST &&
+	    max_object_size[type] && size > max_object_size[type])
+		bad_object(offset, _("%s of %lu bytes is larger than the limit of %lu"),
+			   type_name(type), size, max_object_size[type]);
+	if (is_delta_type(type) && max_delta_data_size &&
+	    size > max_delta_data_size)
+		bad_object(offset, _("delta of %lu bytes is larger than the limit of %lu"),
+			   size, max_delta_data_size);
+	if (!max_inflated_size)
+		return;
+	counter_lock();
+	inflated_size += size;
+	total = inflated_size;
+	counter_unlock();
+	if (total > max_inflated_size)
+		die(_("pack inflates to more than %"PRIuMAX" bytes"),
+		    max_inflated_size);
+}
+
+/* --max-delta-size: a delta's base and result each at most that size */
+static void check_delta_size(off_t offset, const char *what, unsigned long size)
+{
+	if (max_delta_size && size > max_delta_size)
+		bad_object(offset, _("delta %s of %lu bytes is larger than the limit of %lu"),
+			   what, size, max_delta_size);
+}
+
 static void *unpack_raw_entry(struct object_entry *obj,
 			      off_t *ofs_offset,
 			      struct object_id *ref_oid,
@@ -582,6 +626,7 @@ static void *unpack_raw_entry(struct object_entry *obj,
 	}
 	obj->hdr_size = consumed_bytes - obj->idx.offset;
 
+	check_object_size(obj->idx.offset, obj->type, obj->size);
 	data = unpack_entry_data(obj->idx.offset, obj->size, obj->type, oid);
 	obj->idx.crc32 = input_crc32;
 	return data;
@@ -821,6 +866,50 @@ static int check_collison(struct object_entry *entry)
 	return 0;
 }
 
+#define COMPARE_BUFFER_SIZE (64 * 1024)
+static unsigned long stream_compare_min_size; /* 0: never (not bench) */
+
+/*
+ * In a bench repository, compare a large object we hold in memory with
+ * the stored copy by streaming the stored one, so that a re-sent large
+ * manifest does not cost its size twice. A packed object streams only
+ * above core.bigFileThreshold, so smaller ones (at most that size twice
+ * in memory) are left to the caller, which reads the stored copy whole;
+ * so is one that cannot be streamed (-1).
+ */
+static int check_collision_streamed(const struct object_id *oid,
+				    const unsigned char *data,
+				    unsigned long size, enum object_type type)
+{
+	struct git_istream *st;
+	enum object_type has_type;
+	unsigned long has_size;
+	unsigned char *buf;
+
+	if (!stream_compare_min_size || size <= stream_compare_min_size ||
+	    size <= repo_settings_get_big_file_threshold(the_repository))
+		return -1;
+	st = open_istream(the_repository, oid, &has_type, &has_size, NULL);
+	if (!st)
+		return -1;
+	if (has_type != type || has_size != size)
+		die(_("SHA1 COLLISION FOUND WITH %s !"), oid_to_hex(oid));
+	buf = xmalloc(COMPARE_BUFFER_SIZE);
+	while (size) {
+		ssize_t len = read_istream(st, buf,
+					   size < COMPARE_BUFFER_SIZE ? size : COMPARE_BUFFER_SIZE);
+		if (len <= 0)
+			die(_("unable to read %s"), oid_to_hex(oid));
+		if (memcmp(data, buf, len))
+			die(_("SHA1 COLLISION FOUND WITH %s !"), oid_to_hex(oid));
+		data += len;
+		size -= len;
+	}
+	free(buf);
+	close_istream(st);
+	return 0;
+}
+
 static void record_outgoing_link(const struct object_id *oid)
 {
 	oidset_insert(&outgoing_links, oid);
@@ -905,6 +994,12 @@ static void sha1_object(const void *data, struct object_entry *obj_entry,
 			collision_test_needed = 0;
 		read_unlock();
 	}
+	if (collision_test_needed && data) {
+		read_lock();
+		if (!check_collision_streamed(oid, data, size, type))
+			collision_test_needed = 0;
+		read_unlock();
+	}
 	if (collision_test_needed) {
 		void *has_data;
 		enum object_type has_type;
@@ -972,6 +1067,16 @@ static void sha1_object(const void *data, struct object_entry *obj_entry,
 				struct commit *commit = (struct commit *) obj;
 				if (detach_commit_buffer(commit, NULL) != data)
 					BUG("parse_object_buffer transmogrified our buffer");
+			}
+			/*
+			 * As for a tree: the caller frees data, which the
+			 * manifest kept as its buffer.
+			 */
+			if (obj->type == OBJ_MANIFEST) {
+				struct manifest *manifest = (struct manifest *) obj;
+				manifest->buffer = NULL;
+				manifest->size = 0;
+				obj->parsed = 0;
 			}
 			obj->flags |= FLAG_CHECKED;
 		}
@@ -1065,6 +1170,21 @@ static struct base_data *resolve_delta(struct object_entry *delta_obj,
 	}
 	delta_data = get_data_from_pack(delta_obj);
 	assert(base->data);
+	/* a delta shorter than its two size headers is refused by patch_delta() */
+	if ((max_inflated_size || max_delta_size ||
+	     max_object_size[delta_obj->real_type]) &&
+	    delta_obj->size >= DELTA_SIZE_MIN) {
+		const unsigned char *p = delta_data;
+		const unsigned char *top = p + delta_obj->size;
+		unsigned long result_size;
+
+		/* the base's size: patch_delta() checks it against the base */
+		get_delta_hdr_size(&p, top);
+		result_size = get_delta_hdr_size(&p, top);
+		check_delta_size(delta_obj->idx.offset, "result", result_size);
+		check_object_size(delta_obj->idx.offset, delta_obj->real_type,
+				    result_size);
+	}
 	result_data = patch_delta(base->data, base->size,
 				  delta_data, delta_obj->size, &result_size);
 	free(delta_data);
@@ -1197,6 +1317,8 @@ static void *threaded_second_pass(void *data)
 					 * have access to this object's data while
 					 * outside the work mutex.
 					 */
+					check_delta_size(child_obj->idx.offset, "base",
+							 child_obj->size);
 					child->data = get_data_from_pack(child_obj);
 					child->size = child_obj->size;
 				}
@@ -1522,6 +1644,11 @@ static void fix_unresolved_deltas(struct hashfile *f)
 
 		if (objects[d->obj_no].real_type != OBJ_REF_DELTA)
 			continue;
+		if (max_delta_size &&
+		    odb_read_object_info(the_repository->objects, &d->oid,
+					 &size) >= 0)
+			check_delta_size(objects[d->obj_no].idx.offset,
+					 "base (already stored)", size);
 		data = odb_read_object(the_repository->objects, &d->oid,
 				       &type, &size);
 		if (!data)
@@ -1883,6 +2010,53 @@ static void repack_local_links(void)
 	free(base_name);
 }
 
+/* --max-object-size=<type>:<size>, e.g. blob:64m; "commit" covers tags too */
+static void parse_max_object_size(const char *arg)
+{
+	const char *colon = strchr(arg, ':');
+	unsigned long size;
+	enum object_type type;
+
+	if (!colon || !git_parse_ulong(colon + 1, &size))
+		die(_("bad --max-object-size=%s"), arg);
+	type = type_from_string_gently(arg, colon - arg, 1);
+	if (type < OBJ_COMMIT || type > OBJ_MANIFEST)
+		die(_("bad --max-object-size=%s"), arg);
+	max_object_size[type] = size;
+	if (type == OBJ_COMMIT)
+		max_object_size[OBJ_TAG] = size;
+}
+
+/*
+ * A delta's own data is bounded by its result: literal runs cost one
+ * opcode per 127 bytes, and git's delta generator emits a copy op (at
+ * most 8 bytes, usually fewer) only for matches of at least 4 bytes, and
+ * pack-objects keeps a delta only when it is well under half its
+ * result, so twice the result plus the headers is ample. With every type
+ * limited, or with --max-delta-size, the delta is bounded before it is
+ * read.
+ */
+static void set_delta_data_bound(void)
+{
+	unsigned long largest = 0;
+	enum object_type type;
+
+	for (type = OBJ_COMMIT; type <= OBJ_MANIFEST; type++) {
+		if (!max_object_size[type]) {
+			largest = 0;
+			break;
+		}
+		if (max_object_size[type] > largest)
+			largest = max_object_size[type];
+	}
+	if (max_delta_size && (!largest || max_delta_size < largest))
+		largest = max_delta_size;
+	if (largest > (ULONG_MAX - 1024) / 2)
+		max_delta_data_size = 0; /* no bound worth having */
+	else if (largest)
+		max_delta_data_size = 2 * largest + 1024;
+}
+
 int cmd_index_pack(int argc,
 		   const char **argv,
 		   const char *prefix,
@@ -1902,6 +2076,7 @@ int cmd_index_pack(int argc,
 	unsigned foreign_nr = 1;	/* zero is a "good" value, assume bad */
 	int report_end_of_input = 0;
 	int hash_algo = 0;
+	unsigned long max_inflated_ulong;
 
 	/*
 	 * index-pack never needs to fetch missing objects except when
@@ -1997,6 +2172,15 @@ int cmd_index_pack(int argc,
 					die(_("bad %s"), arg);
 			} else if (skip_prefix(arg, "--max-input-size=", &arg)) {
 				max_input_size = strtoumax(arg, NULL, 10);
+			} else if (skip_prefix(arg, "--max-object-size=", &arg)) {
+				parse_max_object_size(arg);
+			} else if (skip_prefix(arg, "--max-delta-size=", &arg)) {
+				if (!git_parse_ulong(arg, &max_delta_size))
+					die(_("bad %s"), "--max-delta-size");
+			} else if (skip_prefix(arg, "--max-inflated-size=", &arg)) {
+				if (!git_parse_ulong(arg, &max_inflated_ulong))
+					die(_("bad %s"), "--max-inflated-size");
+				max_inflated_size = max_inflated_ulong;
 			} else if (skip_prefix(arg, "--object-format=", &arg)) {
 				hash_algo = hash_algo_by_name(arg);
 				if (hash_algo == GIT_HASH_UNKNOWN)
@@ -2018,6 +2202,10 @@ int cmd_index_pack(int argc,
 
 	if (!pack_name && !from_stdin)
 		usage(index_pack_usage);
+	set_delta_data_bound();
+	if (startup_info->have_repository &&
+	    repo_has_bench_extensions(the_repository))
+		stream_compare_min_size = bench_delta_max_size();
 	if (fix_thin_pack && !from_stdin)
 		die(_("the option '%s' requires '%s'"), "--fix-thin", "--stdin");
 	if (promisor_msg && pack_name)

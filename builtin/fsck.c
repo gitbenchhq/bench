@@ -986,6 +986,7 @@ int cmd_fsck(int argc,
 	argc = parse_options(argc, argv, prefix, fsck_opts, fsck_usage, 0);
 
 	fsck_walk_options.walk = mark_object;
+	fsck_walk_options.walk_special_chunks = 1;
 	fsck_obj_options.walk = mark_used;
 	fsck_obj_options.error_func = fsck_objects_error_func;
 	if (check_strict)
@@ -1159,5 +1160,6 @@ int cmd_fsck(int argc,
 		}
 	}
 
+	oidset_clear(&fsck_walk_options.special_chunks_walked);
 	return errors_found;
 }

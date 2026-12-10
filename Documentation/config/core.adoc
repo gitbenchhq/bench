@@ -461,6 +461,11 @@ compressed, but not larger binary media files.
 Storing large files without delta compression avoids excessive memory
 usage, at the slight expense of increased disk usage.
 +
+In a repository with bench's extensions, no object larger than 64 MiB
+(a manifest, a tree, or any other) is stored or sent as a delta, or
+used as a delta's base, whatever this setting says: rebuilding an
+object then never needs much more memory than that.
++
 * Will be treated as if they were labeled "binary" (see
   linkgit:gitattributes[5]). e.g. linkgit:git-log[1] and
   linkgit:git-diff[1] will not compute diffs for files above this limit.

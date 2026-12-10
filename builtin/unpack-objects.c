@@ -295,17 +295,27 @@ static void write_object(unsigned nr, enum object_type type,
 		obj_list[nr].obj = NULL;
 	} else if (type == OBJ_MANIFEST) {
 		struct manifest *manifest;
+
+		/*
+		 * A manifest has a format to check, unlike a blob: in a
+		 * bench repository, check it before it is written, as
+		 * index-pack --strict does.
+		 */
+		hash_object_file(the_hash_algo, buf, size, type,
+				 &obj_list[nr].oid);
+		manifest = lookup_manifest(the_repository, &obj_list[nr].oid);
+		if (!manifest)
+			die("invalid manifest object");
+		if (repo_has_bench_extensions(the_repository) &&
+		    fsck_object(&manifest->object, buf, size, &fsck_options))
+			die("fsck error in manifest %s",
+			    oid_to_hex(&obj_list[nr].oid));
 		if (write_object_file(buf, size, type,
 				      &obj_list[nr].oid) < 0)
 			die("failed to write object");
 		added_object(nr, type, buf, size);
 		free(buf);
-
-		manifest = lookup_manifest(the_repository, &obj_list[nr].oid);
-		if (manifest)
-			manifest->object.flags |= FLAG_WRITTEN;
-		else
-			die("invalid manifest object");
+		manifest->object.flags |= FLAG_WRITTEN;
 		obj_list[nr].obj = NULL;
 	} else {
 		struct object *obj;

@@ -17,6 +17,8 @@ receive.certNonceSeed::
 	will accept a `git push --signed` and verify it by using
 	a "nonce" protected by HMAC using this string as a secret
 	key.
+	In a repository with bench's extensions, a push certificate is
+	refused when this is not set, since none was offered.
 
 receive.certNonceSlop::
 	When a `git push --signed` sends a push certificate with a
@@ -73,6 +75,38 @@ receive.maxInputSize::
 	limit, then git-receive-pack will error out, instead of
 	accepting the pack file. If not set or set to 0, then the size
 	is unlimited.
+
+receive.maxBlobSize::
+receive.maxTreeSize::
+receive.maxCommitSize::
+receive.maxManifestSize::
+	In a repository with bench's extensions, the largest blob, tree,
+	commit or tag, and manifest an incoming pack may hold, in bytes
+	(with the usual `k`, `m`, `g` suffixes). The size is read from the
+	object's entry, or from a delta's header, before the object is
+	inflated. Passed to linkgit:git-index-pack[1]: a pack small enough
+	to be unpacked into loose objects (`receive.unpackLimit`) is not
+	checked. Not set or 0: no limit.
+
+receive.maxDeltaSize::
+	In a repository with bench's extensions, the largest base or result
+	a delta in an incoming pack may have, in bytes; a larger object must
+	be sent whole. bench never makes or reuses a delta whose base or
+	result is over 64 MiB in a bench repository, so a value below that
+	refuses pushes from bench. Checked by linkgit:git-index-pack[1]
+	only. Not set or 0: no limit.
+
+receive.maxInflatedSize::
+	In a repository with bench's extensions, the most bytes the objects
+	of one incoming pack may inflate to in total, deltas resolved. Like
+	the limits above, checked by linkgit:git-index-pack[1] only. Not
+	set or 0: no limit.
+
+receive.maxCommands::
+	In a repository with bench's extensions, the most command,
+	`shallow` and push certificate lines one push may send; when set,
+	each line (old and new object id, ref name and capabilities) is
+	also limited to 8192 bytes. Not set or 0: no limit.
 
 receive.denyDeletes::
 	If set to true, git-receive-pack will deny a ref update that deletes

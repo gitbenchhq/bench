@@ -56,6 +56,11 @@
 `benchmodulesBlob`::
 	(ERROR) A non-blob found at `.benchmodules`.
 
+`benchmodulesChunksMissing`::
+	(ERROR) A `.benchmodules` stored in more than one chunk is
+	missing its chunks in a repository with `bench.externalChunks`:
+	they must be sent with the push so its content can be checked.
+
 `benchmodulesLarge`::
 	(ERROR) The `.benchmodules` file is too large to parse.
 
@@ -101,6 +106,11 @@
 `gitattributesBlob`::
 	(ERROR) A non-blob found at `.gitattributes`.
 
+`gitattributesChunksMissing`::
+	(ERROR) A `.benchattributes` stored in more than one chunk is
+	missing its chunks in a repository with `bench.externalChunks`:
+	they must be sent with the push so its content can be checked.
+
 `gitattributesLarge`::
 	(ERROR) The `.gitattributes` blob is too large.
 
@@ -123,7 +133,8 @@
 	(WARN) A tree contains an entry named `..`.
 
 `hasDotgit`::
-	(WARN) A tree contains an entry named `.git`.
+	(WARN) A tree contains an entry named `.git`, or bench's own
+	`.bench`, in any spelling a filesystem treats as that name.
 
 `largePathname`::
 	(WARN) A tree contains an entry with a very long path name. If

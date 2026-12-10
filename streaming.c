@@ -355,6 +355,7 @@ static int open_istream_pack_non_delta(struct git_istream *st,
 	case OBJ_TREE:
 	case OBJ_BLOB:
 	case OBJ_TAG:
+	case OBJ_MANIFEST:
 		break;
 	}
 	st->z_state = z_unused;

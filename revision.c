@@ -70,10 +70,10 @@ static void mark_blob_uninteresting(struct blob *blob)
 	blob->object.flags |= UNINTERESTING;
 }
 
-static void mark_manifest_uninteresting(struct manifest *manifest)
+static void mark_manifest_uninteresting(struct manifest *manifest,
+					int exclude_external_chunks)
 {
 	struct oid_array chunk_oids = OID_ARRAY_INIT;
-	uint64_t total_size;
 	size_t i;
 
 	if (!manifest)
@@ -87,9 +87,13 @@ static void mark_manifest_uninteresting(struct manifest *manifest)
 	 * This is analogous to how mark_tree_contents_uninteresting marks
 	 * all blobs in a tree. If the remote already has this manifest,
 	 * it must also have all its chunks, so we don't need to send them.
+	 * With --exclude-external-chunks a multi-chunk manifest's chunks
+	 * are not part of the walk, on either side: neither loaded nor
+	 * marked, so a chunk that a single-chunk manifest also lists is
+	 * still required on the other side.
 	 */
-	if (get_manifest_chunk_oids(the_repository, &manifest->object.oid,
-				    &total_size, &chunk_oids) == 0) {
+	if (get_manifest_walk_chunks(the_repository, &manifest->object.oid,
+				     exclude_external_chunks, &chunk_oids) == 0) {
 		for (i = 0; i < chunk_oids.nr; i++) {
 			struct blob *chunk = lookup_blob(the_repository,
 							 &chunk_oids.oid[i]);
@@ -99,8 +103,12 @@ static void mark_manifest_uninteresting(struct manifest *manifest)
 	oid_array_clear(&chunk_oids);
 }
 
+static void mark_tree_uninteresting_1(struct repository *r, struct tree *tree,
+				      int exclude_external_chunks);
+
 static void mark_tree_contents_uninteresting(struct repository *r,
-					     struct tree *tree)
+					     struct tree *tree,
+					     int exclude_external_chunks)
 {
 	struct tree_desc desc;
 	struct name_entry entry;
@@ -112,13 +120,15 @@ static void mark_tree_contents_uninteresting(struct repository *r,
 	while (tree_entry(&desc, &entry)) {
 		switch (object_type(entry.mode)) {
 		case OBJ_TREE:
-			mark_tree_uninteresting(r, lookup_tree(r, &entry.oid));
+			mark_tree_uninteresting_1(r, lookup_tree(r, &entry.oid),
+						  exclude_external_chunks);
 			break;
 		case OBJ_BLOB:
 			mark_blob_uninteresting(lookup_blob(r, &entry.oid));
 			break;
 		case OBJ_MANIFEST:
-			mark_manifest_uninteresting(lookup_manifest(r, &entry.oid));
+			mark_manifest_uninteresting(lookup_manifest(r, &entry.oid),
+						    exclude_external_chunks);
 			break;
 		default:
 			/* Subproject commit - not in this repository */
@@ -133,7 +143,8 @@ static void mark_tree_contents_uninteresting(struct repository *r,
 	free_tree_buffer(tree);
 }
 
-void mark_tree_uninteresting(struct repository *r, struct tree *tree)
+static void mark_tree_uninteresting_1(struct repository *r, struct tree *tree,
+				      int exclude_external_chunks)
 {
 	struct object *obj;
 
@@ -144,7 +155,13 @@ void mark_tree_uninteresting(struct repository *r, struct tree *tree)
 	if (obj->flags & UNINTERESTING)
 		return;
 	obj->flags |= UNINTERESTING;
-	mark_tree_contents_uninteresting(r, tree);
+	mark_tree_contents_uninteresting(r, tree, exclude_external_chunks);
+}
+
+void mark_tree_uninteresting(struct rev_info *revs, struct tree *tree)
+{
+	mark_tree_uninteresting_1(revs->repo, tree,
+				  revs->exclude_external_chunks);
 }
 
 struct path_and_oids_entry {
@@ -207,7 +224,8 @@ static void paths_and_oids_insert(struct hashmap *map,
 
 static void add_children_by_path(struct repository *r,
 				 struct tree *tree,
-				 struct hashmap *map)
+				 struct hashmap *map,
+				 int exclude_external_chunks)
 {
 	struct tree_desc desc;
 	struct name_entry entry;
@@ -241,7 +259,8 @@ static void add_children_by_path(struct repository *r,
 			if (tree->object.flags & UNINTERESTING) {
 				struct manifest *child = lookup_manifest(r, &entry.oid);
 				if (child)
-					mark_manifest_uninteresting(child);
+					mark_manifest_uninteresting(child,
+								    exclude_external_chunks);
 			}
 			break;
 		default:
@@ -253,8 +272,9 @@ static void add_children_by_path(struct repository *r,
 	free_tree_buffer(tree);
 }
 
-void mark_trees_uninteresting_sparse(struct repository *r,
-				     struct oidset *trees)
+static void mark_trees_uninteresting_sparse_1(struct repository *r,
+					      struct oidset *trees,
+					      int exclude_external_chunks)
 {
 	unsigned has_interesting = 0, has_uninteresting = 0;
 	struct hashmap map = HASHMAP_INIT(path_and_oids_cmp, NULL);
@@ -284,13 +304,21 @@ void mark_trees_uninteresting_sparse(struct repository *r,
 	oidset_iter_init(trees, &iter);
 	while ((oid = oidset_iter_next(&iter))) {
 		struct tree *tree = lookup_tree(r, oid);
-		add_children_by_path(r, tree, &map);
+		add_children_by_path(r, tree, &map, exclude_external_chunks);
 	}
 
 	hashmap_for_each_entry(&map, &map_iter, entry, ent /* member name */)
-		mark_trees_uninteresting_sparse(r, &entry->trees);
+		mark_trees_uninteresting_sparse_1(r, &entry->trees,
+						  exclude_external_chunks);
 
 	paths_and_oids_clear(&map);
+}
+
+void mark_trees_uninteresting_sparse(struct rev_info *revs,
+				     struct oidset *trees)
+{
+	mark_trees_uninteresting_sparse_1(revs->repo, trees,
+					  revs->exclude_external_chunks);
 }
 
 struct commit_stack {
@@ -518,7 +546,8 @@ static struct commit *handle_commit(struct rev_info *revs,
 		if (!revs->tree_objects)
 			return NULL;
 		if (flags & UNINTERESTING) {
-			mark_tree_contents_uninteresting(revs->repo, tree);
+			mark_tree_contents_uninteresting(revs->repo, tree,
+							 revs->exclude_external_chunks);
 			return NULL;
 		}
 		add_pending_object_with_path(revs, object, name, mode, path);
@@ -2775,6 +2804,8 @@ static int handle_revision_opt(struct rev_info *revs, int argc, const char **arg
 		revs->limited = 1;
 	} else if (!strcmp(arg, "--ignore-missing")) {
 		revs->ignore_missing = 1;
+	} else if (!strcmp(arg, "--exclude-external-chunks")) {
+		revs->exclude_external_chunks = 1;
 	} else if (opt && opt->allow_exclude_promisor_objects &&
 		   !strcmp(arg, "--exclude-promisor-objects")) {
 		if (fetch_if_missing)

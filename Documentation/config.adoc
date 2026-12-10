@@ -384,6 +384,8 @@ include::config/apply.adoc[]
 
 include::config/attr.adoc[]
 
+include::config/bench.adoc[]
+
 include::config/bitmap-pseudo-merge.adoc[]
 
 include::config/blame.adoc[]

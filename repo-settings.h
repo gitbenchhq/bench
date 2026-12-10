@@ -78,6 +78,8 @@ struct repo_settings {
 	unsigned long bench_threads_memory_limit; /* Max RAM usage in MB (0 = auto: 50% of total) */
 
 	uint64_t manifest_memory_limit; /* bytes; 0 = not read yet */
+	int external_chunks;            /* bench.externalChunks */
+	int external_chunks_initialized;
 
 	char *hooks_path;
 };
@@ -121,6 +123,13 @@ void repo_settings_reset_shared_repository(struct repository *repo);
 
 /* Read "bench.manifestMemoryLimit" in bytes (unset: a quarter of RAM). */
 uint64_t repo_settings_get_manifest_memory_limit(struct repository *repo);
+
+/*
+ * Read "bench.externalChunks": may the chunks of a multi-chunk manifest be
+ * stored outside this repository? Always 0 outside a repository and in a
+ * repository without bench's extensions.
+ */
+int repo_settings_get_external_chunks(struct repository *repo);
 
 /* BENCH_THREADS: Read and set values for parallel compression. */
 int repo_settings_get_bench_threads(struct repository *repo);

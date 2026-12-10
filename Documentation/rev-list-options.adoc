@@ -1073,6 +1073,13 @@ If some tips passed to the traversal are missing, they will be
 considered as missing too, and the traversal will ignore them. In case
 we cannot get their Object ID though, an error will be raised.
 
+`--exclude-external-chunks`::
+	Leave out the chunks of every manifest with more than one chunk,
+	on both sides of the walk: they are neither listed nor required,
+	so they may be stored elsewhere (see `bench.externalChunks`). The
+	manifests themselves, and the chunks of single-chunk manifests,
+	are walked as usual.
+
 `--exclude-promisor-objects`::
 	(For internal use only.)  Prefilter object traversal at
 	promisor boundary.  This is used with partial clone.  This is

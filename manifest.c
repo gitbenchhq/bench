@@ -658,11 +658,18 @@ int get_manifest_content_info(struct repository *r,
 	return ret;
 }
 
-int get_manifest_chunk_oids(struct repository *r,
-                           const struct object_id *manifest_oid,
-                           uint64_t *total_size,
-                           struct oid_array *chunk_oids)
+/*
+ * Read and parse a manifest once; fill what the caller asks for. With
+ * skip_multi, a multi-chunk manifest's OIDs are not collected and 1 is
+ * returned instead of 0.
+ */
+static int read_manifest_chunks(struct repository *r,
+				const struct object_id *manifest_oid,
+				uint64_t *total_size,
+				struct oid_array *chunk_oids, int skip_multi)
 {
+	int ret = 0;
+
 	enum object_type type;
 	unsigned long manifest_size;
 	void *manifest_buffer;
@@ -686,8 +693,10 @@ int get_manifest_chunk_oids(struct repository *r,
 		return -1;
 	}
 	
+	if (skip_multi && manifest_is_multi_chunk(header.chunk_count))
+		ret = 1;
 	/* Collect chunk OIDs if requested */
-	if (chunk_oids) {
+	else if (chunk_oids) {
 		/* Initialize descriptor to iterate through chunk OIDs */
 		init_manifest_desc(&desc, header.chunk_data, header.chunk_data_len, r->hash_algo);
 
@@ -701,7 +710,24 @@ int get_manifest_chunk_oids(struct repository *r,
 		*total_size = header.total_size;
 	
 	free(manifest_buffer);
-	return 0;
+	return ret;
+}
+
+int get_manifest_chunk_oids(struct repository *r,
+                           const struct object_id *manifest_oid,
+                           uint64_t *total_size,
+                           struct oid_array *chunk_oids)
+{
+	return read_manifest_chunks(r, manifest_oid, total_size, chunk_oids, 0);
+}
+
+int get_manifest_walk_chunks(struct repository *r,
+			     const struct object_id *manifest_oid,
+			     int exclude_external_chunks,
+			     struct oid_array *chunk_oids)
+{
+	return read_manifest_chunks(r, manifest_oid, NULL, chunk_oids,
+				    exclude_external_chunks);
 }
 
 void *read_manifest_content(struct repository *r,
@@ -891,4 +917,14 @@ enum manifest_error check_manifest_chunks(struct repository *r,
 		free(buf);
 	}
 	return ret;
+}
+
+unsigned long bench_delta_max_size(void)
+{
+	static unsigned long max_size;
+
+	if (!max_size)
+		max_size = git_env_ulong("GIT_TEST_BENCH_DELTA_MAX_SIZE",
+					 BENCH_DELTA_MAX_SIZE);
+	return max_size;
 }

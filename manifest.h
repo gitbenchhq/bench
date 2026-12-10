@@ -165,6 +165,43 @@ int get_manifest_size(struct repository *r,
                      const struct object_id *manifest_oid,
                      uint64_t *size);
 
+/*
+ * Is a manifest with this many chunks stored in more than one chunk?
+ * The one rule for that question: delta selection, the external-chunks
+ * exemption (bench.externalChunks) and fsck all use it.
+ */
+static inline int manifest_is_multi_chunk(size_t chunk_count)
+{
+	return chunk_count > 1;
+}
+
+/*
+ * In a bench repository no object larger than this is stored or sent as
+ * a delta, nor used as a delta's base: rebuilding any object then never
+ * holds more than a few times this size in memory, however large the
+ * manifests and trees get. Such objects travel and are stored whole.
+ * A remote may refuse larger deltas (receive.maxDeltaSize), so that
+ * setting must not be lower than this.
+ */
+#define BENCH_DELTA_MAX_SIZE (64 * 1024 * 1024)
+
+/* BENCH_DELTA_MAX_SIZE, or GIT_TEST_BENCH_DELTA_MAX_SIZE in tests. */
+unsigned long bench_delta_max_size(void);
+
+/**
+ * The chunks an object walk visits for a manifest: its chunk OIDs, unless
+ * exclude_external_chunks is set and it has more than one chunk (then its
+ * chunks may be stored elsewhere and are not walked). The manifest is
+ * read once and parsed in full, so the count is the number of chunk
+ * lines, never just what its header claims.
+ * Returns 0 with chunk_oids filled, 1 for an excluded multi-chunk
+ * manifest, -1 if the object is missing, not a manifest, or does not parse.
+ **/
+int get_manifest_walk_chunks(struct repository *r,
+			     const struct object_id *manifest_oid,
+			     int exclude_external_chunks,
+			     struct oid_array *chunk_oids);
+
 /* The only manifest version this bench reads and writes. */
 #define MANIFEST_VERSION 1
 

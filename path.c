@@ -1543,6 +1543,44 @@ int is_ntfs_dotgit(const char *name)
 	}
 }
 
+/*
+ * bench's own repository directory, `.bench`, and its NTFS spellings
+ * (`BENCH~1`, trailing dots and spaces, an alternate data stream), as
+ * is_ntfs_dotgit() does for `.git`.
+ */
+int is_ntfs_dotbench(const char *name)
+{
+	char c;
+
+	/*
+	 * Note that when we don't find `.bench` or `bench~1` we end up with `name`
+	 * advanced partway through the string. That's okay, though, as we
+	 * return immediately in those cases, without looking at `name` any
+	 * further.
+	 */
+	c = *(name++);
+	if (c == '.') {
+		/* .bench */
+		if (strncasecmp(name, "bench", 5))
+			return 0;
+		name += 5;
+	} else if (c == 'b' || c == 'B') {
+		/* bench~1 */
+		if (strncasecmp(name, "ench~1", 6))
+			return 0;
+		name += 6;
+	} else
+		return 0;
+
+	for (;;) {
+		c = *(name++);
+		if (!c || is_xplatform_dir_sep(c) || c == ':')
+			return 1;
+		if (c != '.' && c != ' ')
+			return 0;
+	}
+}
+
 static int is_ntfs_dot_generic(const char *name,
 			       const char *dotgit_name,
 			       size_t len,

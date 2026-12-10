@@ -337,6 +337,25 @@ uint64_t repo_settings_get_manifest_memory_limit(struct repository *repo)
 }
 
 /*
+ * bench.externalChunks: the chunks of a manifest with more than one chunk
+ * may be stored outside this repository, so connectivity checks and fsck
+ * do not require them (see Documentation/config/bench.adoc). Only a
+ * repository with bench's extensions reads it; outside a repository
+ * (index-pack --stdin with no repository) it is off.
+ */
+int repo_settings_get_external_chunks(struct repository *repo)
+{
+	if (!repo || !repo->gitdir || !repo_has_bench_extensions(repo))
+		return 0;
+	if (!repo->settings.external_chunks_initialized) {
+		repo_cfg_bool(repo, "bench.externalChunks",
+			      &repo->settings.external_chunks, 0);
+		repo->settings.external_chunks_initialized = 1;
+	}
+	return repo->settings.external_chunks;
+}
+
+/*
  * BENCH_THREADS: Parallel compression settings for bench add.
  * These functions auto-detect system resources (CPU cores, RAM) to determine
  * optimal worker thread count while staying within memory constraints.

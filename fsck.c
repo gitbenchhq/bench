@@ -7,6 +7,7 @@
 #include "odb.h"
 #include "path.h"
 #include "repository.h"
+#include "repo-settings.h"
 #include "object.h"
 #include "attr.h"
 #include "blob.h"
@@ -355,6 +356,73 @@ const char *fsck_describe_object(struct fsck_options *options,
 	return buf->buf;
 }
 
+/*
+ * Is a tree entry with this name a .benchattributes or .benchmodules, in
+ * any spelling fsck_tree() checks?
+ */
+static int is_special_content_name(const char *name)
+{
+	const char *backslash = name;
+
+	if (is_hfs_dotbenchmodules(name) || is_ntfs_dotbenchmodules(name) ||
+	    is_hfs_dotbenchattributes(name) || is_ntfs_dotbenchattributes(name))
+		return 1;
+	while ((backslash = strchr(backslash, '\\')))
+		if (is_ntfs_dotbenchmodules(++backslash))
+			return 1;
+	return 0;
+}
+
+/*
+ * The largest manifest of a special file walked: 16 MiB, about 200,000
+ * chunk lines, enough for an ATTR_MAX_FILE_SIZE file in chunks of 512
+ * bytes or more (bench's default is 2 MiB: a few KB of manifest). A
+ * larger manifest is not walked, so its chunks would show as dangling;
+ * it bounds what a tree entry can make fsck read.
+ */
+#define SPECIAL_MANIFEST_MAX (16 * 1024 * 1024)
+
+/*
+ * Walk the chunks of a multi-chunk .benchattributes or .benchmodules
+ * (see walk_special_chunks in fsck.h). Each manifest is read once;
+ * one that cannot be read, or is too large, is left to fsck_finish().
+ */
+static int fsck_walk_special_chunks(const struct object_id *oid, void *data,
+				    struct fsck_options *options)
+{
+	struct oid_array chunks = OID_ARRAY_INIT;
+	uint64_t total_size;
+	unsigned long size;
+	int res = 0;
+	size_t i;
+
+	if (!options->walk_special_chunks ||
+	    !repo_settings_get_external_chunks(the_repository) ||
+	    oidset_insert(&options->special_chunks_walked, oid))
+		return 0;
+	if (odb_read_object_info(the_repository->objects, oid, &size) != OBJ_MANIFEST ||
+	    size > SPECIAL_MANIFEST_MAX ||
+	    get_manifest_chunk_oids(the_repository, oid, &total_size, &chunks))
+		return 0;
+	if (total_size <= ATTR_MAX_FILE_SIZE &&
+	    manifest_is_multi_chunk(chunks.nr)) {
+		for (i = 0; i < chunks.nr; i++) {
+			struct object *obj = (struct object *)
+				lookup_blob(the_repository, &chunks.oid[i]);
+			int result = options->walk(obj, OBJ_BLOB, data, options);
+
+			if (result < 0) {
+				res = result;
+				break;
+			}
+			if (!res)
+				res = result;
+		}
+	}
+	oid_array_clear(&chunks);
+	return res;
+}
+
 static int fsck_walk_tree(struct tree *tree, void *data, struct fsck_options *options)
 {
 	struct tree_desc desc;
@@ -391,6 +459,14 @@ static int fsck_walk_tree(struct tree *tree, void *data, struct fsck_options *op
 					fsck_put_object_name(options, &entry.oid, "%s%s",
 							     name, entry.path);
 				result = options->walk(obj, OBJ_MANIFEST, data, options);
+				if (result >= 0 && !S_ISLNK(entry.mode) &&
+				    is_special_content_name(entry.path)) {
+					int chunks_result = fsck_walk_special_chunks(
+						&entry.oid, data, options);
+
+					if (chunks_result < 0 || !result)
+						result = chunks_result;
+				}
 			} else {
 				obj = (struct object *)lookup_blob(the_repository, &entry.oid);
 				if (name && obj)
@@ -495,7 +571,12 @@ static int fsck_walk_tag(struct tag *tag, void *data, struct fsck_options *optio
 static int fsck_walk_manifest(struct manifest *manifest, void *data, struct fsck_options *options)
 {
 	struct manifest_desc desc;
+	struct manifest_header header;
+	struct strbuf err = STRBUF_INIT;
 	const char *name;
+	const void *buf = manifest->buffer;
+	unsigned long size = manifest->size;
+	void *owned = NULL;
 	int res = 0;
 	int res_entry;
 	int chunk_idx = 0;
@@ -508,27 +589,43 @@ static int fsck_walk_manifest(struct manifest *manifest, void *data, struct fsck
 	 * uses tree->buffer). During index-pack, the manifest object hasn't
 	 * been written to the ODB yet, so we must use the in-memory buffer.
 	 */
-	if (!manifest->buffer) {
+	if (!buf) {
 		/*
-		 * Buffer not available - this can happen if the manifest hasn't
-		 * been parsed yet. Try to parse it now.
+		 * Not kept in memory (fsck reads objects one at a time, and
+		 * index-pack releases each buffer): read it from the
+		 * object store.
 		 */
-		if (parse_manifest_buffer(the_repository, manifest, NULL, 0) < 0)
-			return -1;
+		enum object_type type;
+
+		owned = odb_read_object(the_repository->objects,
+					&manifest->object.oid, &type, &size);
+		if (!owned || type != OBJ_MANIFEST) {
+			free(owned);
+			return error("manifest %s cannot be read",
+				     oid_to_hex(&manifest->object.oid));
+		}
+		buf = owned;
 	}
 
-	if (!manifest->buffer)
-		return error("manifest %s has no buffer", oid_to_hex(&manifest->object.oid));
-
 	/* Parse manifest header to get chunk data location */
-	struct manifest_header header;
-	struct strbuf err = STRBUF_INIT;
-	if (parse_manifest(the_repository->hash_algo, manifest->buffer, manifest->size, 0, &header, &err) != MANIFEST_OK) {
+	if (parse_manifest(the_repository->hash_algo, buf, size, 0, &header, &err) != MANIFEST_OK) {
 		error("manifest %s has invalid header: %s", oid_to_hex(&manifest->object.oid), err.buf);
 		strbuf_release(&err);
+		free(owned);
 		return -1;
 	}
 	strbuf_release(&err);
+
+	/*
+	 * bench.externalChunks: the chunks of a multi-chunk manifest may be
+	 * stored outside this repository, so they are not walked (and not
+	 * required). The count is the parsed one, never just the header's.
+	 */
+	if (repo_settings_get_external_chunks(the_repository) &&
+	    manifest_is_multi_chunk(header.chunk_count)) {
+		free(owned);
+		return 0;
+	}
 
 	/* Initialize descriptor to iterate through chunk OIDs (skip header, use chunk_data) */
 	init_manifest_desc(&desc, header.chunk_data, header.chunk_data_len,
@@ -545,12 +642,15 @@ static int fsck_walk_manifest(struct manifest *manifest, void *data, struct fsck
 					     "%s[chunk %d]", name, chunk_idx);
 
 		result = options->walk(obj, OBJ_BLOB, data, options);
-		if (result < 0)
+		if (result < 0) {
+			free(owned);
 			return result;
+		}
 		if (!res)
 			res = result;
 		chunk_idx++;
 	}
+	free(owned);
 	if (res_entry < 0)
 		return error("manifest %s has a malformed chunk line",
 			     oid_to_hex(&manifest->object.oid));
@@ -705,6 +805,7 @@ static int fsck_tree(const struct object_id *tree_oid,
 	int has_dot = 0;
 	int has_dotdot = 0;
 	int has_dotgit = 0;
+	int has_dotbench = 0;
 	int has_zero_pad = 0;
 	int has_bad_modes = 0;
 	int has_dup_entries = 0;
@@ -739,6 +840,8 @@ static int fsck_tree(const struct object_id *tree_oid,
 		has_dot |= !strcmp(name, ".");
 		has_dotdot |= !strcmp(name, "..");
 		has_dotgit |= is_hfs_dotgit(name) || is_ntfs_dotgit(name);
+		/* bench's own repository directory, in every spelling */
+		has_dotbench |= is_hfs_dotbench(name) || is_ntfs_dotbench(name);
 		has_zero_pad |= *(char *)desc.buffer == '0';
 		has_large_name |= tree_entry_len(&desc.entry) > max_tree_entry_len;
 
@@ -780,6 +883,7 @@ static int fsck_tree(const struct object_id *tree_oid,
 			while (backslash) {
 				backslash++;
 				has_dotgit |= is_ntfs_dotgit(backslash);
+				has_dotbench |= is_ntfs_dotbench(backslash);
 				if (is_ntfs_dotbenchmodules(backslash)) {
 					if (!S_ISLNK(mode))
 						oidset_insert(&options->benchmodules_found,
@@ -869,6 +973,10 @@ static int fsck_tree(const struct object_id *tree_oid,
 		retval += report(options, tree_oid, OBJ_TREE,
 				 FSCK_MSG_HAS_DOTGIT,
 				 "contains '.git'");
+	if (has_dotbench)
+		retval += report(options, tree_oid, OBJ_TREE,
+				 FSCK_MSG_HAS_DOTGIT,
+				 "contains '.bench'");
 	if (has_zero_pad)
 		retval += report(options, tree_oid, OBJ_TREE,
 				 FSCK_MSG_ZERO_PADDED_FILEMODE,
@@ -1439,6 +1547,7 @@ int fsck_refs_error_function(struct fsck_options *options UNUSED,
 static int fsck_manifest_content(const struct object_id *oid,
 				 const char *buf, unsigned long size,
 				 enum fsck_msg_id msg_missing,
+				 enum fsck_msg_id msg_chunks_missing,
 				 struct fsck_options *options,
 				 const char *blob_type)
 {
@@ -1465,6 +1574,16 @@ static int fsck_manifest_content(const struct object_id *oid,
 		return ret;
 	}
 
+	/*
+	 * bench.externalChunks: other multi-chunk files keep their chunks
+	 * elsewhere, but this content must be checked here, so its chunks
+	 * must come with it.
+	 */
+	if (repo_settings_get_external_chunks(the_repository) &&
+	    manifest_is_multi_chunk(header.chunk_count))
+		return report(options, oid, OBJ_BLOB, msg_chunks_missing,
+			      "%s must be pushed with its chunks", blob_type);
+
 	/* As for a missing blob: a chunk a promisor remote has is fine. */
 	ret = 0;
 	if (!get_manifest_chunk_oids(the_repository, oid, &total_size, &chunks)) {
@@ -1484,7 +1603,9 @@ static int fsck_manifest_content(const struct object_id *oid,
 }
 
 static int fsck_blobs(struct oidset *blobs_found, struct oidset *blobs_done,
-		      enum fsck_msg_id msg_missing, enum fsck_msg_id msg_type,
+		      enum fsck_msg_id msg_missing,
+		      enum fsck_msg_id msg_chunks_missing,
+		      enum fsck_msg_id msg_type,
 		      struct fsck_options *options, const char *blob_type)
 {
 	int ret = 0;
@@ -1514,6 +1635,7 @@ static int fsck_blobs(struct oidset *blobs_found, struct oidset *blobs_done,
 			ret |= fsck_blob(oid, buf, size, options);
 		else if (type == OBJ_MANIFEST)
 			ret |= fsck_manifest_content(oid, buf, size, msg_missing,
+						     msg_chunks_missing,
 						     options, blob_type);
 		else
 			ret |= report(options, oid, type, msg_type,
@@ -1532,10 +1654,14 @@ int fsck_finish(struct fsck_options *options)
 	int ret = 0;
 
 	ret |= fsck_blobs(&options->benchmodules_found, &options->benchmodules_done,
-			  FSCK_MSG_BENCHMODULES_MISSING, FSCK_MSG_BENCHMODULES_BLOB,
+			  FSCK_MSG_BENCHMODULES_MISSING,
+			  FSCK_MSG_BENCHMODULES_CHUNKS_MISSING,
+			  FSCK_MSG_BENCHMODULES_BLOB,
 			  options, ".benchmodules");
 	ret |= fsck_blobs(&options->gitattributes_found, &options->gitattributes_done,
-			  FSCK_MSG_GITATTRIBUTES_MISSING, FSCK_MSG_GITATTRIBUTES_BLOB,
+			  FSCK_MSG_GITATTRIBUTES_MISSING,
+			  FSCK_MSG_GITATTRIBUTES_CHUNKS_MISSING,
+			  FSCK_MSG_GITATTRIBUTES_BLOB,
 			  options, ".benchattributes");
 
 	return ret;

@@ -1104,6 +1104,7 @@ integration_tests = [
   't9955-bench-fsck-special-files.sh',
   't9956-bench-fetch-full.sh',
   't9957-advertise-capability.sh',
+  't9958-external-chunks.sh',
 ]
 
 benchmarks = [
